@@ -10,13 +10,19 @@ from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import LabelEncoder, QuantileTransformer
 from xgboost import XGBClassifier
 
-# Racine du projet = dossier contenant ce fichier preprocessing.py
 PROJECT_ROOT = Path(__file__).resolve().parent
-
-# Chemins relatifs depuis preprocessing.py
 INPUT_DIR = PROJECT_ROOT / "MachineLearningCSV" / "MachineLearningCVE"
 OUTPUT_DATA_DIR = PROJECT_ROOT / "outputs" / "preprocessed"
 CARBON_LOG_DIR = PROJECT_ROOT / "carbon_logs"
+
+EXPECTED_CLASSES = [
+    "Benign",
+    "DoS/DDoS",
+    "PortScan",
+    "Brute Force",
+    "Web Attack",
+    "Botnet ARES",
+]
 
 
 def normalize_label(raw_label: object) -> str | None:
@@ -55,13 +61,16 @@ def normalize_label(raw_label: object) -> str | None:
 
 def step1_load_and_clean(
     csv_files: list[Path],
-    max_rows_per_file: int | None = 25000,
+    sample_per_file: int | None = 40000,
+    random_state: int = 42,
 ) -> pd.DataFrame:
-    """Chargement des MachineLearningCSV, regroupement des classes et nettoyage."""
+    """Charge un échantillon réparti par fichier CSV, regroupe les 6 classes et nettoie."""
     frames = []
     for file_path in csv_files:
-        df_part = pd.read_csv(file_path, nrows=max_rows_per_file, low_memory=False)
+        df_part = pd.read_csv(file_path, low_memory=False)
         df_part.columns = df_part.columns.astype(str).str.strip()
+        if sample_per_file is not None and len(df_part) > sample_per_file:
+            df_part = df_part.sample(n=sample_per_file, random_state=random_state)
         frames.append(df_part)
 
     df = pd.concat(frames, ignore_index=True)
@@ -86,13 +95,20 @@ def step1_load_and_clean(
 def step2_stratified_subsample(
     df: pd.DataFrame,
     max_per_class: int = 8000,
+    min_per_class: int = 10,
     random_state: int = 42,
 ) -> pd.DataFrame:
-    """Échantillonnage stratifié à petite échelle."""
+    """Échantillonnage stratifié et contrôle qu'aucune classe n'est quasi vide."""
     sampled_parts = []
-    for _, group in df.groupby("Target", sort=False):
+    for cls_name, group in df.groupby("Target", sort=False):
+        if len(group) < min_per_class:
+            print(
+                f"[AVERTISSEMENT] Classe '{cls_name}' : seulement {len(group)} ligne(s) "
+                f"trouvée(s) (< {min_per_class}). Augmentez sample_per_file ou vérifiez les CSV."
+            )
         n_take = min(len(group), max_per_class)
         sampled_parts.append(group.sample(n=n_take, random_state=random_state))
+
     return (
         pd.concat(sampled_parts, ignore_index=True)
         .sample(frac=1.0, random_state=random_state)
@@ -103,6 +119,7 @@ def step2_stratified_subsample(
 def step3_select_features(
     X_train: pd.DataFrame,
     y_train_encoded: np.ndarray,
+    num_classes: int,
     corr_threshold: float = 0.90,
     cum_importance_threshold: float = 0.95,
     random_state: int = 42,
@@ -119,8 +136,10 @@ def step3_select_features(
     rf = RandomForestClassifier(n_estimators=100, random_state=random_state, n_jobs=-1)
     xgb = XGBClassifier(
         n_estimators=100,
-        random_state=random_state,
+        objective="multi:softprob",
+        num_class=num_classes,
         eval_metric="mlogloss",
+        random_state=random_state,
         n_jobs=-1,
     )
 
@@ -181,18 +200,18 @@ def step4_normalize(
 def step5_balance_train(
     X_train: pd.DataFrame,
     y_train_encoded: np.ndarray,
+    max_majority_per_class: int = 5000,
+    minority_target: int = 2500,
     random_state: int = 42,
 ) -> tuple[pd.DataFrame, np.ndarray]:
-    """RandomUnderSampler + SMOTE uniquement sur le jeu d'entraînement."""
+    """RandomUnderSampler sur les classes trop grosses + SMOTE sur les classes minoritaires."""
     class_counts = pd.Series(y_train_encoded).value_counts()
-    min_class_count = int(class_counts.min())
-    median_class_count = int(class_counts.median())
-    target_per_class = max(min_class_count, median_class_count)
 
+    # 1. Sous-échantillonnage uniquement des classes dépassant max_majority_per_class
     under_strategy = {
-        int(cls): target_per_class
+        int(cls): max_majority_per_class
         for cls, cnt in class_counts.items()
-        if cnt > target_per_class
+        if cnt > max_majority_per_class
     }
     if under_strategy:
         rus = RandomUnderSampler(sampling_strategy=under_strategy, random_state=random_state)
@@ -200,11 +219,12 @@ def step5_balance_train(
     else:
         X_curr, y_curr = X_train.copy(), y_train_encoded.copy()
 
+    # 2. Sur-échantillonnage SMOTE des classes sous minority_target (si >= 2 lignes existent)
     curr_counts = pd.Series(y_curr).value_counts()
     over_strategy = {
-        int(cls): target_per_class
+        int(cls): minority_target
         for cls, cnt in curr_counts.items()
-        if 1 < cnt < target_per_class
+        if 1 < cnt < minority_target
     }
     if over_strategy:
         smallest_over_count = min(int(curr_counts[cls]) for cls in over_strategy)
@@ -274,23 +294,41 @@ def main() -> None:
     )
     tracker.start()
 
-    df_clean = step1_load_and_clean(csv_files, max_rows_per_file=25000)
-    df_small = step2_stratified_subsample(df_clean, max_per_class=8000, random_state=42)
+    df_clean = step1_load_and_clean(csv_files, sample_per_file=40000, random_state=42)
+    df_small = step2_stratified_subsample(
+        df_clean, max_per_class=8000, min_per_class=10, random_state=42
+    )
 
     le = LabelEncoder()
     X = df_small.drop(columns=["Target"])
     y = le.fit_transform(df_small["Target"])
 
+    # Vérification qu'aucune classe n'a moins de 2 lignes avant train_test_split stratifié
+    counts = np.bincount(y)
+    if (counts < 2).any():
+        rare = {le.classes_[i]: int(c) for i, c in enumerate(counts) if c < 2}
+        raise ValueError(
+            f"Certaines classes ont moins de 2 exemples après nettoyage : {rare}. "
+            "Augmentez sample_per_file (ou mettez sample_per_file=None)."
+        )
+
     X_train, X_test, y_train, y_test = train_test_split(
         X, y, test_size=0.40, stratify=y, random_state=42
     )
 
-    selected_cols = step3_select_features(X_train, y_train)
+    selected_cols = step3_select_features(
+        X_train, y_train, num_classes=len(le.classes_)
+    )
     X_train_sel = X_train[selected_cols]
     X_test_sel = X_test[selected_cols]
 
     X_train_norm, X_test_norm = step4_normalize(X_train_sel, X_test_sel)
-    X_train_bal, y_train_bal = step5_balance_train(X_train_norm, y_train)
+    X_train_bal, y_train_bal = step5_balance_train(
+        X_train_norm,
+        y_train,
+        max_majority_per_class=5000,
+        minority_target=2500,
+    )
 
     saved_dir = save_preprocessed_for_teammate(
         out_dir=OUTPUT_DATA_DIR,
