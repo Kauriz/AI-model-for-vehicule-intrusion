@@ -1,0 +1,30 @@
+# Environnements virtuels et caches Python
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Données CICIDS2017 (brutes et générées) et sorties lourdes
+MachineLearningCSV/
+outputs/
+*.csv
+*.parquet
+*.json
+
+# Mesures CodeCarbon et logs locaux
+carbon_logs/
+*.log
+
+# Fichiers temporaires et éditeurs (VS Code / OS)
+.DS_Store
+Thumbs.db
+*.tmp
+*.bak
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
