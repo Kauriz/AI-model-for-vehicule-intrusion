@@ -32,7 +32,7 @@ except ImportError:
 # ==============================================================================
 # 1. PARAMÈTRES GLOBAUX (NOMBRE DE CYCLES EN HAUT)
 # ==============================================================================
-NUM_CYCLES: int = 3          # Nombre de couches / cycles en cascade (ex: 1, 2, 3...)
+NUM_CYCLES: int = 10          # Nombre de couches / cycles en cascade (ex: 1, 2, 3...)
 EARLY_STOP_TOL: float = 0.02 # Arrêt anticipé si le score de validation baisse de plus de ce seuil
 RANDOM_STATE: int = 42
 N_SPLITS: int = 5            # Nombre de plis de la validation croisée de chaque cycle
@@ -286,12 +286,6 @@ class GPUMonitor:
             print(f"GPU {i} ({name}) : utilisation moy. {np.nanmean(util):.1f} % (max {np.nanmax(util):.0f} %) | "
                   f"VRAM max {np.nanmax(mem):.0f}/{self.vram_total[i]:.0f} Mo (tous processus) | "
                   f"temp. max {np.nanmax(temp):.0f} °C | puissance moy. {np.nanmean(watts):.0f} W")
-        if max(mean_utils) < 5:
-            print("-> GPU quasi inutilisé. Normal ici : RandomForest/ExtraTrees (scikit-learn) ne l'utilisent jamais, "
-                  "XGBoost ne s'en sert qu'avec device='cuda', et LightGBM qu'avec une build GPU (device='gpu'/'cuda').")
-        else:
-            print("-> GPU sollicité pendant l'exécution (probablement par XGBoost/LightGBM).")
-
 
 class Progress:
     """Barre de progression tqdm (repli : affichage texte) + utilisation GPU en direct."""
