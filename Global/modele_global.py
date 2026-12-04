@@ -58,17 +58,38 @@ SUBMODEL_FILES = {
 }
 
 
+def _enable_gpu_if_possible(model, model_name: str):
+    if model_name == "xgboost":
+        try:
+            if hasattr(model, "set_params"):
+                model.set_params(device="cuda")
+            if hasattr(model, "get_booster"):
+                model.get_booster().set_param({"device": "cuda"})
+        except Exception:
+            try:
+                if hasattr(model, "set_params"):
+                    model.set_params(device="cpu")
+                if hasattr(model, "get_booster"):
+                    model.get_booster().set_param({"device": "cpu"})
+            except Exception:
+                pass
+    return model
+
+
 def _fallback_estimator(name: str, num_classes: int, seed: int):
     if name == "xgboost":
-        return XGBClassifier(
-            n_estimators=100,
-            max_depth=6,
-            learning_rate=0.1,
-            objective="multi:softprob",
-            num_class=num_classes,
-            eval_metric="mlogloss",
-            random_state=seed,
-            n_jobs=-1,
+        return _enable_gpu_if_possible(
+            XGBClassifier(
+                n_estimators=100,
+                max_depth=6,
+                learning_rate=0.1,
+                objective="multi:softprob",
+                num_class=num_classes,
+                eval_metric="mlogloss",
+                random_state=seed,
+                n_jobs=-1,
+            ),
+            name,
         )
     if name == "lightgbm" and LGBMClassifier is not None:
         return LGBMClassifier(
@@ -109,12 +130,14 @@ def load_submodel(name: str, num_classes: int, seed: int):
                 fn = getattr(module, fn_name, None)
                 if callable(fn):
                     try:
-                        return fn(num_classes=num_classes, random_state=seed)
+                        return _enable_gpu_if_possible(
+                            fn(num_classes=num_classes, random_state=seed), name
+                        )
                     except TypeError:
                         try:
-                            return fn(num_classes)
+                            return _enable_gpu_if_possible(fn(num_classes), name)
                         except TypeError:
-                            return fn()
+                            return _enable_gpu_if_possible(fn(), name)
 
             # Cherche une classe exposée dans le module
             for attr_name in dir(module):
@@ -123,9 +146,9 @@ def load_submodel(name: str, num_classes: int, seed: int):
                 obj = getattr(module, attr_name)
                 if isinstance(obj, type) and hasattr(obj, "fit") and hasattr(obj, "predict_proba"):
                     try:
-                        return obj(random_state=seed)
+                        return _enable_gpu_if_possible(obj(random_state=seed), name)
                     except TypeError:
-                        return obj()
+                        return _enable_gpu_if_possible(obj(), name)
 
     return _fallback_estimator(name, num_classes=num_classes, seed=seed)
 
